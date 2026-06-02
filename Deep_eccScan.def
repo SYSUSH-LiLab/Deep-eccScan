@@ -1,0 +1,42 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+%environment
+    export DEBIAN_FRONTEND=noninteractive
+    export PATH=/opt/conda/envs/Deep-eccScan/bin:/opt/conda/bin:$PATH
+
+%post
+    # 更新系统并安装必要工具
+    apt-get update -y
+    apt-get install -y wget bzip2 ca-certificates git
+    rm -rf /var/lib/apt/lists/*
+
+    # 安装 Miniconda3
+    wget --quiet https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O /tmp/miniconda.sh
+    bash /tmp/miniconda.sh -b -p /opt/conda
+    rm /tmp/miniconda.sh
+
+    # 将 conda 加入 PATH（%post 中需要）
+    export PATH=/opt/conda/bin:$PATH
+
+    # 克隆 Deep-eccScan 仓库
+    git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git /opt/Deep-eccScan
+    cd /opt/Deep-eccScan
+
+    # 创建 conda 环境
+    conda env create -f environment.yml
+
+    # 在环境中安装 Deep-eccScan
+    /opt/conda/envs/Deep-eccScan/bin/pip install . --no-deps
+
+    # 清理 conda 缓存，减小镜像体积
+    conda clean -a -y
+
+%runscript
+    # 直接运行 Deep-eccScan，转发所有参数
+    exec Deep-eccScan "$@"
+
+%help
+    Deep-eccScan - Automated pipeline for detecting extrachromosomal circular DNA (eccDNA)
+    Usage: singularity run Deep_eccScan.sif [options]
+    For help: singularity run Deep_eccScan.sif --help
