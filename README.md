@@ -29,7 +29,7 @@ The pipeline is designed for **Oxford Nanopore** or **PacBio** long reads but ca
 ### Requirements
 
 - Python ≥ 3.8
-- [PyTorch](https://pytorch.org/) ≥ 1.7 (with torchvision)
+- [PyTorch](https://pytorch.org/) 
 - [pysam](https://pypi.org/project/pysam/)
 - [numpy](https://numpy.org/)
 - [pandas](https://pandas.pydata.org/)
