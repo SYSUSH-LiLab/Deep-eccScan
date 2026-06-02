@@ -50,6 +50,7 @@ pip install .
 ```
 docker pull SYSUSH-LiLab/Deep_eccScan
 singularity build Deep_eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
+or singularity build Deep_eccScan.sif Deep_eccScan.def
 singularity exec Deep_eccScan.sif Deep-eccScan [options]
 ```
 
