@@ -33,8 +33,6 @@ The pipeline is designed for **Oxford Nanopore** or **PacBio** long reads but ca
 - [pysam](https://pypi.org/project/pysam/)
 - [numpy](https://numpy.org/)
 - [pandas](https://pandas.pydata.org/)
-- [pyfaidx](https://pypi.org/project/pyfaidx/)
-- [Biopython](https://biopython.org)
 
 ### Installation (Conda)
 
