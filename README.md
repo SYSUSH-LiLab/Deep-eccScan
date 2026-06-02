@@ -39,6 +39,8 @@ The pipeline is designed for **Oxford Nanopore** or **PacBio** long reads but ca
 Create a dedicated conda environment and install Deep-eccScan:
 
 ```
+git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
+cd Deep-eccScan
 conda env create --name Deep-eccScan --file environment.yml
 conda activate Deep-eccScan
 pip install .
