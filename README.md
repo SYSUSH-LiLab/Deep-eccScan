@@ -116,6 +116,21 @@ Deep-eccScan \
 | `{prefix}_predictions.tsv` | Model predictions for every candidate |
 | `{prefix}_predictions_positive.bed` | **Final high‑confidence eccDNA calls** |
 
+### Final BED file columns (`{prefix}_predictions_positive.bed`)
+
+| Column | Name | Description |
+|--------|------|-------------|
+| 1 | `chrom` | Chromosome / contig name |
+| 2 | `start` | Start position |
+| 3 | `end` | End position |
+| 4 | `length` | Region length in base pairs |
+| 5 | `coverage` | Mean read coverage across the eccDNA region |
+| 6 | `left_DRP` | Number of discordant read pairs supporting the left breakpoint |
+| 7 | `right_DRP` | Number of discordant read pairs supporting the right breakpoint |
+| 8 | `left_SR` | Number of split reads supporting the left breakpoint |
+| 9 | `right_SR` | Number of split reads supporting the right breakpoint |
+| 10 | `score` | Model confidence score (0‑1) |
+
 ## Example Workflow
 
 ```
