@@ -6,13 +6,11 @@ Deep-eccScan installation script.
 from setuptools import setup, find_packages
 
 setup(
-    name="deep-eccscan",
+    name="Deep-eccScan",
     version="1.0",
     author="Li-Lab",
     description="Automated pipeline for detecting extrachromosomal circular DNA (eccDNA)",
-    long_description=long_description,
-    long_description_content_type="text/markdown",
-    url="https://github.com/your-lab/deep-eccscan",  # 替换为实际仓库地址
+    url="https://github.com/your-lab/deep-eccscan",
     packages=find_packages("src"),
     package_dir = {"": "src"},
     python_requires=">=3.8",
@@ -21,8 +19,21 @@ setup(
         "pandas",
         "pysam",
         "Pillow",
+        "torch",
+        "torchvision",
     ],
-    scripts=['src/Deep-eccScan'],
+    py_modules=[
+                "Deep_eccScan",
+                "get_SR_eccDNA_bed",
+                "bed2image",
+                "predict",
+                "filter_eccDNA"
+    ],
+    entry_points={
+        "console_scripts": [
+            "Deep-eccScan=Deep_eccScan:main",
+             ],
+        },
     classifiers=[
         "Development Status :: 1 - Beta",
         "Intended Audience :: Science/Research",
