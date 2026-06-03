@@ -41,14 +41,6 @@ conda activate Deep-eccScan
 pip install .
 ```
 
-### Installation (Docker / Singularity)
-```
-docker pull SYSUSH-LiLab/Deep_eccScan
-singularity build Deep_eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
-or singularity build Deep_eccScan.sif Deep_eccScan.def
-singularity exec Deep_eccScan.sif Deep-eccScan [options]
-```
-
 ### Quick Start
 ```
 Deep-eccScan \
@@ -56,6 +48,55 @@ Deep-eccScan \
     -m model.pth \
     -o ./results \
     -p sample_name \
+    -t 8
+```
+
+
+### Installation (Docker / Singularity)
+
+You can run Deep-eccScan in a containerised environment using either Docker or Singularity.
+
+#### Docker
+
+**1. Pull the pre-built image (recommended)**
+
+```
+docker pull SYSUSH-LiLab/Deep_eccScan
+```
+
+**2. (Alternative) Build the image from source**
+
+```
+git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
+cd Deep-eccScan
+docker build -t deep-eccscan .
+```
+**3. Run the container**
+```
+docker run --rm -v /your/data:/data deep-eccscan \
+    -i /data/sample.bam \
+    -m /data/model.pth \
+    -o /data/output \
+    -p sample \
+    -t 8
+```
+
+#### Singularity (Apptainer)
+**1. Pull directly from Docker Hub**
+```
+singularity pull Deep_eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
+```
+**2. (Alternative) Build from the provided definition file**
+```
+singularity build Deep_eccScan.sif Deep_eccScan.def
+```
+**3. Run the container**
+```
+singularity exec --bind /your/data:/data Deep_eccScan.sif Deep-eccScan \
+    -i /data/sample.bam \
+    -m /data/model.pth \
+    -o /data/output \
+    -p sample \
     -t 8
 ```
 
