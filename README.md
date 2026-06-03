@@ -9,15 +9,14 @@
 
 ## Overview
 
-Deep-eccScan is a four‑step pipeline that identifies eccDNA from BAM files:
+Deep-eccScan is a four‑step pipeline that identifies eccDNA from sorted and indexed BAM files of paired-end (short-read) sequencing data aligned with BWA or minimap2:
 
 1. **Candidate Extraction** – Scans the BAM for split reads and discordant read pairs to define candidate eccDNA regions.
 2. **Image Generation** – Converts each candidate region into a coverage‑depth image that captures the circular structure pattern.
 3. **Deep Learning Prediction** – A CNN‑Transformer model evaluates the images and assigns a confidence score.
 4. **Result Filtering** – Applies user‑defined thresholds on confidence, coverage and supporting reads to produce the final high‑confidence eccDNA set.
 
-The pipeline is designed for paired-end (short-read) sequencing data aligned with BWA or minimap2, sorted, and indexed.
-
+![](./data/Image.png)
 ---
 
 ## Installation
