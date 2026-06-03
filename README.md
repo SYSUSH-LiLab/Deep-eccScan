@@ -1,9 +1,5 @@
 # Deep-eccScan
-Deep-eccScan: a deep learning-powered bioinformatics framework tailored for single-nucleotide resolution eccDNA discovery from rolling-circle amplification (RCA) short-read sequencing datasets.
-
-**Automated pipeline for detecting extrachromosomal circular DNA (eccDNA) from long-read sequencing data.**
-
-Deep-eccScan combines signal extraction, image encoding, deep learning prediction and rigorous filtering into a single streamlined workflow.
+**Deep-eccScan: a deep learning-powered bioinformatics framework tailored for single-nucleotide resolution eccDNA discovery from rolling-circle amplification (RCA) short-read sequencing datasets.**
 
 - **Version:** v1.0
 - **Author:** Li-Lab
@@ -20,7 +16,7 @@ Deep-eccScan is a four‑step pipeline that identifies eccDNA from BAM files:
 3. **Deep Learning Prediction** – A CNN‑Transformer model evaluates the images and assigns a confidence score.
 4. **Result Filtering** – Applies user‑defined thresholds on confidence, coverage and supporting reads to produce the final high‑confidence eccDNA set.
 
-The pipeline is designed for **Oxford Nanopore** or **PacBio** long reads but can be adapted for any alignment file with sufficient read length.
+The pipeline is designed for paired-end (short-read) sequencing data aligned with BWA or minimap2, sorted, and indexed.
 
 ---
 
