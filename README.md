@@ -58,10 +58,10 @@ You can run Deep-eccScan in a containerised environment using either Docker or S
 
 #### Docker
 
-**1. Pull the pre-built image (recommended)**
+**1. Load the pre‑built image from an archive (recommended)**
 
 ```
-docker pull SYSUSH-LiLab/Deep_eccScan
+docker load -i Deep-eccScan.tar
 ```
 
 **2. (Alternative) Build the image from source**
@@ -82,9 +82,9 @@ docker run --rm -v /your/data:/data Deep-eccScan \
 ```
 
 #### Singularity (Apptainer)
-**1. Pull directly from Docker Hub**
+**1. Build from a Docker archive**
 ```
-singularity pull Deep-eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
+singularity build Deep-eccScan.sif docker-archive://Deep-eccScan.tar
 ```
 **2. (Alternative) Build from the provided definition file**
 ```
