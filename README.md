@@ -69,7 +69,7 @@ docker pull SYSUSH-LiLab/Deep_eccScan
 ```
 git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
 cd Deep-eccScan
-docker build -t deep-eccscan .
+docker build -t Deep-eccScan .
 ```
 **3. Run the container**
 ```
@@ -84,15 +84,15 @@ docker run --rm -v /your/data:/data Deep-eccScan \
 #### Singularity (Apptainer)
 **1. Pull directly from Docker Hub**
 ```
-singularity pull Deep_eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
+singularity pull Deep-eccScan.sif docker://SYSUSH-LiLab/Deep_eccScan
 ```
 **2. (Alternative) Build from the provided definition file**
 ```
-singularity build Deep_eccScan.sif Deep_eccScan.def
+singularity build Deep-eccScan.sif Deep-eccScan.def
 ```
 **3. Run the container**
 ```
-singularity exec --bind /your/data:/data Deep_eccScan.sif Deep-eccScan \
+singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
     -i /data/sample.bam \
     -m /data/model.pth \
     -o /data/output \
