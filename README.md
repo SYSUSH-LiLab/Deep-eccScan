@@ -62,11 +62,11 @@ You can run Deep-eccScan in a containerised environment using either Docker or S
 The ready‑to‑use Docker image is available as a compressed archive at:  
 [https://figshare.com/articles/online_resource/Deep_eccScan](https://figshare.com/articles/online_resource/Deep_eccScan)
 
-Download the `Deep-eccScan.tar.gz` file, then decompress and load it:
+Download the `deep-eccscan.tar.gz` file, then decompress and load it:
 
 ```
-gunzip Deep-eccScan.tar.gz
-docker load -i Deep-eccScan.tar
+gunzip deep-eccscan.tar.gz
+docker load -i deep-eccscan.tar
 ```
 
 **2. (Alternative) Build the image from source**
@@ -74,11 +74,11 @@ docker load -i Deep-eccScan.tar
 ```
 git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
 cd Deep-eccScan
-docker build -t Deep-eccScan .
+docker build -t deep-eccscan .
 ```
 **3. Run the container**
 ```
-docker run --rm -v /your/data:/data Deep-eccScan \
+docker run --rm -v /your/data:/data deep-eccscan \
     -i /data/sample.bam \
     -m /data/model.pth \
     -o /data/output \
@@ -89,7 +89,7 @@ docker run --rm -v /your/data:/data Deep-eccScan \
 #### Singularity (Apptainer)
 **1. Build from a Docker archive**
 ```
-singularity build Deep-eccScan.sif docker-archive://Deep-eccScan.tar
+singularity build Deep-eccScan.sif docker-archive://deep-eccscan.tar
 ```
 **2. (Alternative) Build from the provided definition file**
 ```
