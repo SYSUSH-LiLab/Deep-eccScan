@@ -73,7 +73,7 @@ docker build -t deep-eccscan .
 ```
 **3. Run the container**
 ```
-docker run --rm -v /your/data:/data deep-eccscan \
+docker run --rm -v /your/data:/data Deep-eccScan \
     -i /data/sample.bam \
     -m /data/model.pth \
     -o /data/output \
