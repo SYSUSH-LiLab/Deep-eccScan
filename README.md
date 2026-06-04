@@ -59,8 +59,12 @@ You can run Deep-eccScan in a containerised environment using either Docker or S
 #### Docker
 
 **1. Load the pre‑built image from an archive (recommended)**
+The ready‑to‑use Docker image is available as a compressed archive at:  
+[https://figshare.com/articles/online_resource/Deep_eccScan](https://figshare.com/articles/online_resource/Deep_eccScan)
+Download the `Deep-eccScan.tar.gz` file, then decompress and load it:
 
 ```
+gunzip Deep-eccScan.tar.gz
 docker load -i Deep-eccScan.tar
 ```
 
