@@ -20,6 +20,11 @@ RUN wget --quiet https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86
 # 将 conda 加入 PATH
 ENV PATH /opt/conda/bin:$PATH
 
+# 接受 conda defaults 频道的服务条款
+RUN conda config --set always_yes yes && \
+    conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main && \
+    conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+    
 # 克隆 Deep-eccScan 仓库（包含 environment.yml 和所有源代码）
 WORKDIR /opt
 RUN git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
