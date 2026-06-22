@@ -33,7 +33,7 @@ Deep-eccScan is a four‑step pipeline that identifies eccDNA from sorted and in
 
 Create a dedicated conda environment and install Deep-eccScan:
 
-```
+```bash
 git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
 cd Deep-eccScan
 conda env create --name Deep-eccScan --file environment.yml
@@ -42,7 +42,7 @@ pip install .
 ```
 
 ### Quick Start
-```
+```bash
 Deep-eccScan \
     -i sample.bam \
     -m model.pth \
@@ -60,24 +60,24 @@ You can run Deep-eccScan in a containerised environment using either Docker or S
 
 **1. Load the pre‑built image from an archive**
 The ready‑to‑use Docker image is available as a compressed archive at:  
-[Drive Google](https://drive.google.com/file/d/1I-yORy5K4ytN6EMyJ35cISj1y5Vch2kp/view?usp=drive_link))
+[Drive Google](https://drive.google.com/file/d/1I-yORy5K4ytN6EMyJ35cISj1y5Vch2kp/view?usp=drive_link)
 
 Download the `deep-eccscan.tar.gz` file, then decompress and load it:
 
-```
+```bash
 gunzip deep-eccscan.tar.gz
 docker load -i deep-eccscan.tar
 ```
 
 **2. (Alternative) Build the image from source**
 
-```
+```bash
 git clone https://github.com/SYSUSH-LiLab/Deep-eccScan.git
 cd Deep-eccScan
 docker build -t deep-eccscan .
 ```
 **3. Run the container**
-```
+```bash
 docker run --rm -v /your/data:/data deep-eccscan \
     -i /data/sample.bam \
     -m /data/model.pth \
@@ -88,15 +88,15 @@ docker run --rm -v /your/data:/data deep-eccscan \
 
 #### Singularity (Apptainer)
 **1. Build from a Docker archive**
-```
+```bash
 singularity build Deep-eccScan.sif docker-archive://deep-eccscan.tar
 ```
 **2. (Alternative) Build from the provided definition file**
-```
+```bash
 singularity build Deep-eccScan.sif Deep-eccScan.def
 ```
 **3. Run the container**
-```
+```bash
 singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
     -i /data/sample.bam \
     -m /data/model.pth \
@@ -172,10 +172,11 @@ singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
 | 9 | `right_SR` | Number of split reads supporting the right breakpoint |
 | 10 | `score` | Model confidence score (0‑1) |
 
-## Example Workflow
+## Example Workflows
 
-```
-# Basic run with GPU and strict filtering
+
+### Basic run with GPU and strict filtering
+```bash
 Deep-eccScan \
     -i /data/sample.bam \
     -m /models/eccdna_model.pth \
@@ -186,8 +187,9 @@ Deep-eccScan \
     --strict \
     -c 0.7 \
     -S 2 -D 1 -N 3
-
-# Quick run with sensitive detection and existing candidates
+```
+### Quick run with sensitive model
+```bash
 Deep-eccScan \
     -i sample.bam \
     -m model.pth \
@@ -197,9 +199,33 @@ Deep-eccScan \
     --no_coverage \
     -t 4
 ```
+---
 
-### Citation
+## FAQ
+
+**Q: My BAM file is not sorted or indexed.**  
+A: Deep-eccScan requires a coordinate-sorted, indexed BAM file. Run:
+```bash
+samtools sort -o sample.sorted.bam sample.bam
+samtools index sample.sorted.bam
+```
+
+**Q: How do I choose between `--strict` and `--sensitive`?**  
+A: `--strict` (MAPQ ≥ 60) reduces false positives but may miss some eccDNAs. Use it for well-mapped genomes. `--sensitive` (MAPQ = 0) captures more candidates at the cost of higher false-positive rate — ideal for difficult-to-map regions.
+
+**Q: Can I use Deep-eccScan without a GPU?**  
+A: Yes. Set `-d cpu` (or omit `--device` since `auto` falls back to CPU). GPU acceleration significantly speeds up the CNN‑Transformer inference step.
+
+---
+
+## Citation
+
 If you use Deep-eccScan in your research, please cite:
 
-### License
-This project is licensed under the MIT License. See the source code for details.
+> _[Insert publication reference here]_
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
