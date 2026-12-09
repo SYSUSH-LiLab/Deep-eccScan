@@ -1,132 +1,19 @@
 #!/usr/bin/python3
 # encoding: utf-8
 
-import sys,os,re,time,psutil
+import sys,os,re,time,traceback
 from glob import glob
 from tqdm import tqdm
 from PIL import Image
 import pysam
 import numpy as np
+import h5py
 import multiprocessing
 from functools import partial
 from argparse import ArgumentParser
 
-def get_peak_memory():
-    """
-    Get peak memory usage of the current process in MB.
-    
-    Returns:
-        float: Peak memory usage in megabytes
-    """
-    process = psutil.Process(os.getpid())
-    return process.memory_info().rss / 1024 / 1024  # Convert to MB
-    
-def is_soft_clipped(read):
-    """Function that checks the CIGAR string of the sam file and returns true if the read is soft-clipped"""
-    # cigar 4 equals to S in pysam sam representation
-    for operation, length in read.cigartuples:
-        if operation == 4:
-            return (True)
-        else:
-            return (False)
+from utils import get_peak_memory, is_soft_clipped, is_hard_clipped, analyze_cigar_complementarity
 
-
-def is_hard_clipped(read):
-    """Function that checks the CIGAR string of the sam file and returns true if the read is hard-clipped"""
-    # cigar 5 equals to H in pysam sam representation
-
-    for operation, length in read.cigartuples:
-        if operation == 5:
-            return (True)
-        else:
-            return (False)
-
-def analyze_cigar_complementarity(primary_cigar, primary_strand, sa_cigar, sa_strand, max_mismatch=10):
-    """
-        Analyze CIGAR string complementarity between primary and supplementary alignments.
-    
-    Args:
-        primary_cigar: CIGAR string of primary alignment
-        primary_strand: Strand of primary alignment ('+' or '-')
-        sa_cigar: CIGAR string of supplementary alignment
-        sa_strand: Strand of supplementary alignment ('+' or '-')
-        max_mismatch: Maximum allowed mismatch in base pairs
-    
-    Returns:
-        tuple: (pattern_name, sa_match_length, primary_match_length, total_mismatch)
-               Returns ("No_complementary_pattern", 0, 0, 0) if no valid pattern found
-    """
-    same_strand = (primary_strand == sa_strand)
-    
-    def get_mismatch(v1, v2):
-        return abs(v1 - v2)
-    
-    # 解析CIGAR操作序列, 暂不考虑不完全匹配，假阳性较高： 30S9M2D111M VS 111S35M4S
-    primary_ops = re.findall(r'(\d+)([A-Z])', primary_cigar) #[('43', 'S'), ('107', 'M')]
-    sa_ops = re.findall(r'(\d+)([A-Z])', sa_cigar)
-    
-    if not primary_ops or not sa_ops:
-        return "Invalid_CIGAR", 0, 0, 0
-    
-    # Define pattern matching rules
-    patterns = [
-        # Pattern 1: S/H...M ↔ M...S (same strand)
-        {
-            'condition': lambda: (same_strand and 
-                                 len(primary_ops) >= 2 and len(sa_ops) >= 2 and
-                                 primary_ops[0][1] in ['H','S'] and primary_ops[-1][1] == 'M' and
-                                 sa_ops[0][1] == 'M' and sa_ops[-1][1] == 'S'),
-            'pattern': "S...M ↔ M...S (same strand)", #74S76M；74M76S
-            'length': int(sa_ops[0][0]),
-            'primary_len': int(primary_ops[-1][0]),
-            'mismatch': lambda: get_mismatch(int(primary_ops[0][0]), int(sa_ops[0][0])) +   #74S-74M
-                               get_mismatch(int(primary_ops[-1][0]), int(sa_ops[-1][0]))
-        },
-        # Pattern 2: M...S/H ↔ S...M (same strand)
-        {
-            'condition': lambda: (same_strand and 
-                                 len(primary_ops) >= 2 and len(sa_ops) >= 2 and
-                                 primary_ops[0][1] == 'M' and primary_ops[-1][1] in ['H','S'] and
-                                 sa_ops[0][1] == 'S' and sa_ops[-1][1] == 'M'),
-            'pattern': "M...S ↔ S...M (same strand)", #74M76S；74S76M
-            'length': int(sa_ops[-1][0]),
-            'primary_len': int(primary_ops[0][0]),
-            'mismatch': lambda: get_mismatch(int(primary_ops[0][0]), int(sa_ops[0][0])) + 
-                               get_mismatch(int(primary_ops[-1][0]), int(sa_ops[-1][0]))
-        },
-        # Pattern 3: S/H...M ↔ S...M (opposite strands)
-        {
-            'condition': lambda: (not same_strand and 
-                                 len(primary_ops) >= 2 and len(sa_ops) >= 2 and
-                                 primary_ops[0][1] in ['H','s'] and primary_ops[-1][1] == 'M' and
-                                 sa_ops[0][1] == 'S' and sa_ops[-1][1] == 'M'),
-            'pattern': "S...M ↔ S...M (opposite strand)", #43S107M；106S44M
-            'length': int(sa_ops[-1][0]),
-            'primary_len': int(primary_ops[-1][0]),
-            'mismatch': lambda: get_mismatch(int(primary_ops[0][0]), int(sa_ops[-1][0])) + 
-                               get_mismatch(int(primary_ops[-1][0]), int(sa_ops[0][0]))
-        },
-        # Pattern 4: M...S/H ↔ M...S (opposite strands)
-        {
-            'condition': lambda: (not same_strand and 
-                                 len(primary_ops) >= 2 and len(sa_ops) >= 2 and
-                                 primary_ops[0][1] == 'M' and primary_ops[-1][1] in ['H','S'] and
-                                 sa_ops[0][1] == 'M' and sa_ops[-1][1] == 'S'),
-            'pattern': "M...S ↔ M...S (opposite strand)", #123M27S；30M120S
-            'length': int(sa_ops[0][0]),
-            'primary_len': int(primary_ops[0][0]),
-            'mismatch': lambda: get_mismatch(int(primary_ops[0][0]), int(sa_ops[-1][0])) +  #|123-120|=3
-                               get_mismatch(int(primary_ops[-1][0]), int(sa_ops[0][0])) #|27-30|=3
-        }
-    ]
-    # Try to match each pattern
-    for pattern in patterns:
-        if pattern['condition']():
-            total_mismatch = pattern['mismatch']()
-            if total_mismatch <= max_mismatch:
-                return pattern['pattern'], pattern['length'], pattern['primary_len'], total_mismatch
-    # No valid pattern found
-    return "No_complementary_pattern", 0, 0, 0
 
 def is_split_read(read, SR_read_set, ecc_start, ecc_end, min_mapq=20):
     """
@@ -274,7 +161,7 @@ def is_DRP_read(read,  ecc_start, ecc_end, min_mapq=20):
     # Helper function: Check if read is within eccDNA region
     def is_in_ecc_region(start, end):
         """Check if read is within eccDNA region (with 150bp tolerance)"""
-        return (start > ecc_start - 150 and end < ecc_end + 1500)
+        return (start > ecc_start - 150 and end < ecc_end + 150)
     # Basic validation: must be properly paired and both mates mapped
     if not (read.is_paired and not read.is_unmapped and not read.mate_is_unmapped):
         return False
@@ -316,8 +203,24 @@ def is_DRP_read(read,  ecc_start, ecc_end, min_mapq=20):
     # Check for either discordant pattern
     return (is_R1F2_pattern(read.is_read1, current_strand, mate_strand, current_pos, mate_pos) or
             is_R2F1_pattern(read.is_read1, current_strand, mate_strand, current_pos, mate_pos))
+    
+def is_within_10x(num1, num2, max_ratio=10.0):
+    """
+    判断两个数是否"相差不超过 max_ratio 倍"（默认 10 倍）。
+    零的处理：两边都取绝对值后加 1 再比较。
 
-def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq):
+    参数:
+        num1, num2: 要比较的两个数
+        max_ratio:  允许的最大倍数，默认 10
+
+    返回:
+        True  —— max(a, b) <= max_ratio * min(a, b)，其中 a=|num1|+1, b=|num2|+1
+    """
+    a = abs(num1) + 1
+    b = abs(num2) + 1
+    return max(a, b) <= max_ratio * min(a, b)
+    
+def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq, cutoff_split, cutoff_DRP):
     """
     Generate a visual tensor representation for eccDNA breakpoint analysis.
     
@@ -339,7 +242,7 @@ def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq):
     PIC_LENGTH = REGION_SIZE * 2  # Total 400bp for both breakpoints
     
     # Calculate scaling factor for visualization
-    scale_pix = 1 #patch_size / PIC_LENGTH 
+    scale_pix = 1 #patch_size / PIC_LENGTH
     
     # Initialize image dimensions
     width = int(PIC_LENGTH * scale_pix)
@@ -425,12 +328,28 @@ def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq):
     # Close BAM file
     bam_file.close()
     
+    def _col_top(total, sr, drp):
+        return max(total, sr + drp)
+    
+    max_stack = max((_col_top(t, s, d) for t, s, d in column_stats), default=0)
+    max_stack = max(max_stack, 1)                       
+    y_scale = 1.0 if max_stack <= height else height / float(max_stack)
+    
+    def _sy(y):
+        return min(int(round(y * y_scale)), height)
+    
     # Create RGB tensor (3, H, W) initialized to black
     rgb_tensor = np.zeros((3, height, width), dtype=np.uint8)
     
     # Helper function to draw colored bars
     def draw_color_bar(x_start, x_end, y_start, y_end, color):
         """Draw a colored bar in the RGB tensor."""
+        x_start = max(0, min(int(x_start), width))
+        x_end   = max(0, min(int(x_end),   width))
+        y_start = max(0, min(int(y_start), height))
+        y_end   = max(0, min(int(y_end),   height))
+        if x_end <= x_start or y_end <= y_start:
+            return
         r, g, b = color
         rgb_tensor[0, y_start:y_end, x_start:x_end] = r
         rgb_tensor[1, y_start:y_end, x_start:x_end] = g
@@ -448,7 +367,9 @@ def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq):
         # Calculate pixel positions
         x_start = int(x * scale_pix)
         x_end = int((x + 1) * scale_pix)
-        
+        if x_end <= x_start:
+            x_end = x_start + 1
+            
         # Draw layers from bottom to top
         current_height = 0
         
@@ -456,28 +377,28 @@ def draw_eccDNA_tensor(bam_file_path, record, patch_size, min_mapq):
         if total_count > 0:
             bar_height = int(total_count * scale_pix)
             y_end = current_height + bar_height
-            draw_color_bar(x_start, x_end, current_height, y_end, COLOR_TOTAL)
+            draw_color_bar(x_start, x_end, _sy(current_height), _sy(y_end), COLOR_TOTAL)
             #current_height = y_end
         
         # 2. Split reads (green, on top of total)
         if sr_count > 0:
             bar_height = int(sr_count * scale_pix)
             y_end = current_height + bar_height
-            draw_color_bar(x_start, x_end, current_height, y_end, COLOR_SR)
+            draw_color_bar(x_start, x_end, _sy(current_height), _sy(y_end), COLOR_SR)
             current_height = y_end
         
         # 3. Discordant read pairs (blue, on top of split reads)
         if drp_count > 0:
             bar_height = int(drp_count * scale_pix)
             y_end = current_height + bar_height
-            draw_color_bar(x_start, x_end, current_height, y_end, COLOR_DRP)
+            draw_color_bar(x_start, x_end, _sy(current_height), _sy(y_end), COLOR_DRP)
             # Note: current_height is not updated further since this is the top layer
     
     # Check if there are sufficient reads to create an image
     total_sr = len(sr_counts["left"]) + len(sr_counts["right"])
     total_drp = len(drp_counts["left"]) + len(drp_counts["right"])
     
-    if total_sr/2 >= 0 and total_drp/2 >= 0:  # Minimum requirement: at least one split read
+    if total_sr/2 >= cutoff_split and total_drp/2 >= cutoff_DRP and is_within_10x(len(sr_counts["left"]), len(sr_counts["right"])) and is_within_10x(len(drp_counts["left"]), len(drp_counts["right"])) and is_within_10x(len(sr_counts["left"]), len(drp_counts["right"])):  # Minimum requirement: at least one split read
         # Convert tensor to PIL Image
         # Transpose from (3, H, W) to (H, W, 3)
         image_array = np.transpose(rgb_tensor, (1, 2, 0))
@@ -515,7 +436,7 @@ def parse_bed_file(bed_path):
             
     return bed_dict
 
-def process_single_image(task, bam_file, output_dir, patch_size, mapq):
+def process_single_image(task, bam_file, output_dir, patch_size, mapq, cutoff_split, cutoff_DRP, keep_png=False):
     """
     Process a single eccDNA region and generate visualization image.
     
@@ -527,37 +448,53 @@ def process_single_image(task, bam_file, output_dir, patch_size, mapq):
         mapq: Minimum mapping quality
     
     Returns:
-        tuple: (index, status, DRP_left, DRP_right, SR_left, SR_right, save_path)
+        tuple: (index, status, DRP_left, DRP_right, SR_left, SR_right, image_array)
+               image_array is a (patch_size, patch_size, 3) uint8 ndarray on success,
+               None otherwise.
     """
     idx, ecc_record = task
     
     try:
         # Generate image and statistics
         img, drp_left, drp_right, sr_left, sr_right = draw_eccDNA_tensor(
-            bam_file, ecc_record, patch_size, mapq
+            bam_file, ecc_record, patch_size, mapq, cutoff_split, cutoff_DRP
         )
         
         # Skip if no image returned
         if img is False:
-            return (idx, "skipped", 0, 0, 0, 0, 'null')
+            return (idx, "skipped", 0, 0, 0, 0, None)
         
-        # Resize and save image
+        # Resize to the target patch size
         img = img.resize((patch_size, patch_size), Image.LANCZOS)
-        save_path = f"{output_dir}/{idx}.png"
-        img.save(save_path, "PNG")
+        arr = np.asarray(img, dtype=np.uint8)
+        if keep_png:
+            img.save(f"{output_dir}/{idx}.png", "PNG")
         
-        return (idx, "success", drp_left, drp_right, sr_left, sr_right, save_path)
+        return (idx, "success", drp_left, drp_right, sr_left, sr_right, arr)
     
     except Exception as e:
         # Log error for debugging
         print(f"Error processing {idx}: {str(e)[:100]}...")
-        return (idx, "failed", 0, 0, 0, 0, 'null')
+        return (idx, "failed", 0, 0, 0, 0, None)
 
 
-def draw_pic(bam_file, eccDNA_dict, output_dir, patch_size, mapq, processes=64):
+def _write_batch(ds, f_meta, batch, patch_size):
+    """Write one batch of images to the HDF5 dataset and metadata file."""
+    stacked = np.stack([b[5] for b in batch], axis=0)  # (k, H, W, 3)
+    n = ds.shape[0]
+    ds.resize((n + len(batch), patch_size, patch_size, 3))
+    ds[n:n + len(batch)] = stacked
+    for b in batch:
+        f_meta.write(f"{b[0]}\t{b[1]}\t{b[2]}\t{b[3]}\t{b[4]}\n")
+
+
+def draw_pic(bam_file, eccDNA_dict, output_dir, patch_size, mapq, cutoff_split, cutoff_DRP, processes=64, keep_png=False):
     """
     Generate images for eccDNA regions using multiprocessing.
-    
+
+    Images are streamed into a single chunked/compressed HDF5 file in constant
+    memory, so this scales to very large candidate counts.
+
     Args:
         bam_file: Path to BAM file
         eccDNA_dict: Dictionary of eccDNA regions
@@ -565,16 +502,17 @@ def draw_pic(bam_file, eccDNA_dict, output_dir, patch_size, mapq, processes=64):
         patch_size: Target image size
         mapq: Minimum mapping quality
         processes: Number of parallel processes
-    
+        keep_png: Whether to also write one PNG per region
+
     Returns:
         tuple: (success_count, failed_count, skipped_count)
     """
     total = len(eccDNA_dict)
     print(f"Processing {total} eccDNA regions using {processes} processes...")
-    
+
     # Ensure output directory exists
     os.makedirs(output_dir, exist_ok=True)
-    
+
     # Prepare tasks and worker function
     tasks = list(eccDNA_dict.items())
     worker_func = partial(
@@ -582,43 +520,64 @@ def draw_pic(bam_file, eccDNA_dict, output_dir, patch_size, mapq, processes=64):
         bam_file=bam_file,
         output_dir=output_dir,
         patch_size=patch_size,
-        mapq=mapq
+        mapq=mapq,
+        cutoff_split=cutoff_split,
+        cutoff_DRP=cutoff_DRP,
+        keep_png=keep_png
     )
-    
+
     # Initialize counters
     success_count = 0
     failed_count = 0
     skipped_count = 0
-    
-    # Path for output metadata file
+
+    # Output files
     metadata_file = os.path.join(output_dir, "image_metadata.txt")
-    
-    with open(metadata_file, 'w') as f_meta, \
-         multiprocessing.Pool(processes=processes) as pool:
-        
-        # Write header
-        #f_meta.write("index\tDRP_left\tDRP_right\tSR_left\tSR_right\timage_path\n")
-        
-        # Process tasks with progress bar
-        for result in tqdm(
-            pool.imap_unordered(worker_func, tasks),
-            total=total, disable= True,
-            desc="Generating images"
-        ):
-            idx, status, drp_l, drp_r, sr_l, sr_r, img_path = result
-            
-            # Update counters
-            if status == "success":
-                success_count += 1
-                f_meta.write(f"{idx}\t{drp_l}\t{drp_r}\t{sr_l}\t{sr_r}\t{img_path}\n")
-            elif status == "failed":
-                failed_count += 1
-            elif status == "skipped":
-                skipped_count += 1
-    
+    images_file = os.path.join(output_dir, "images.h5")
+
+    # Batch size bounds peak memory (~batch_size images held in RAM at once)
+    batch_size = 256
+
+    with h5py.File(images_file, 'w') as h5:
+        ds = h5.create_dataset(
+            'images',
+            shape=(0, patch_size, patch_size, 3),
+            maxshape=(None, patch_size, patch_size, 3),
+            dtype=np.uint8,
+            chunks=(batch_size, patch_size, patch_size, 3),
+            compression='gzip',
+            compression_opts=7
+        )
+
+        batch = []
+        with multiprocessing.Pool(processes=processes) as pool, open(metadata_file, 'w') as f_meta:
+            # Process tasks with progress bar
+            for result in tqdm(
+                pool.imap_unordered(worker_func, tasks),
+                total=total, disable=True,
+                desc="Generating images"
+            ):
+                idx, status, drp_l, drp_r, sr_l, sr_r, arr = result
+
+                if status == "success":
+                    success_count += 1
+                    batch.append((idx, drp_l, drp_r, sr_l, sr_r, arr))
+                    if len(batch) >= batch_size:
+                        _write_batch(ds, f_meta, batch, patch_size)
+                        batch = []
+                elif status == "failed":
+                    failed_count += 1
+                elif status == "skipped":
+                    skipped_count += 1
+
+            # Flush the remaining batch
+            if batch:
+                _write_batch(ds, f_meta, batch, patch_size)
+
     return success_count, failed_count, skipped_count
-    
-def trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, processes=64):
+
+
+def trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, cutoff_split, cutoff_DRP, processes=64, keep_png=False):
     """
     Generate images for eccDNA regions from BAM and BED files.
     
@@ -662,7 +621,9 @@ def trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, proce
     if os.path.exists(image_output_dir):
         for file in glob(os.path.join(image_output_dir, "*.png")):
             os.remove(file)
-        print(f"Cleaned previous PNG files in: {image_output_dir}")
+        for file in glob(os.path.join(image_output_dir, "*.h5")):
+            os.remove(file)
+        print(f"Cleaned previous PNG/H5 files in: {image_output_dir}")
     
     # Step 3: Generate images
     print(f"\nGenerating images to: {image_output_dir}")
@@ -670,7 +631,7 @@ def trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, proce
     
     success, failed, skipped = draw_pic(
         bam_path, eccDNA_dict, image_output_dir, 
-        patch_size, mapq, processes
+        patch_size, mapq, cutoff_split, cutoff_DRP, processes, keep_png
     )
     
     # Step 4: Summary
@@ -708,8 +669,14 @@ def main():
                         help="patch_size", type=int, default=256, required=False)
     parser.add_argument("-q", "--mapq", type=int, dest="mapq",
                         help="mapping quality", default=20)
+    parser.add_argument('-S', '--split', type=int, default=1,
+                       help='Number of required split reads to output a eccDNA. Default: 1')
+    parser.add_argument('-D', '--discordant', type=int, default=0,
+                       help='Number of required discordant reads to output a eccDNA. Default: 0')
     parser.add_argument("-t","--nthreads", action="store", dest="nthreads",  type=int, default=8,
                         help="use specified number of threads", required=False)
+    parser.add_argument("--keep-png", action="store_true", dest="keep_png", default=False,
+                        help="Also write one PNG per eccDNA region for manual inspection. Default: False")
     
     args = parser.parse_args()
 
@@ -720,11 +687,13 @@ def main():
     output_dir = args.output
     patch_size = args.patch_size
     mapq = args.mapq
+    cutoff_split = args.split
+    cutoff_DRP = args.discordant
     processes = args.nthreads
     
     try:
         # Process and generate images
-        trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, processes)
+        trans2img(sample_id, bam_path, bed_path, output_dir, patch_size, mapq, cutoff_split, cutoff_DRP, processes, keep_png=args.keep_png)
         
     except Exception as e:
         print(f"\nError during processing: {e}")
