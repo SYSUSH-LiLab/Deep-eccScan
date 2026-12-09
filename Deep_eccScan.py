@@ -17,20 +17,6 @@ __version__ = 'v1.0'
 __author__ = 'Li-Lab'
 __license__ = 'MIT'
 
-def get_peak_memory():
-    """
-    Get peak memory usage of the current process in MB.
-    
-    Returns:
-        float: Peak memory usage in megabytes
-    """
-    try:
-        import psutil
-        process = psutil.Process(os.getpid())
-        return process.memory_info().rss / 1024 / 1024  # Convert to MB
-    except ImportError:
-        print("Warning: psutil not installed, memory tracking disabled")
-        return 0.0
 
 def show_version():
     """Display version information and exit"""
@@ -41,6 +27,7 @@ def show_version():
 
 # Add current directory to Python path for module imports
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from utils import get_peak_memory
 
 # Import core functions from each step
 # Step 1: Candidate region extraction
@@ -90,6 +77,7 @@ class Deep_eccScanWorkflow:
         self.ann_file = os.path.join(args.output_dir, f"{args.prefix}_eccDNA_candidates_final_annotation.tsv")
         self.images_dir = os.path.join(args.output_dir, "images")
         self.img_list_file = os.path.join(self.images_dir, "image_metadata.txt")
+        self.images_h5 = os.path.join(self.images_dir, "images.h5")
         self.prediction_file = os.path.join(args.output_dir, f"{args.prefix}_predictions.tsv")
         self.final_output = os.path.join(args.output_dir, f"{args.prefix}_predictions_positive.bed")
         
@@ -152,7 +140,9 @@ class Deep_eccScanWorkflow:
                 elapsed_time = time.time() - start
                 print(f"Total running time: {elapsed_time:.2f} seconds ({elapsed_time/60:.2f} minutes)")
                 self._update_memory_usage()
-        
+
+                if returncode != 0:
+                    raise subprocess.CalledProcessError(returncode, cmd, output=output)
                 return True
             
             else:
@@ -189,7 +179,7 @@ class Deep_eccScanWorkflow:
         # Check if BED file already exists (skip if present)
         if os.path.exists(self.bed_file):
             print(f"Using existing BED file: {self.bed_file}")
-            #return True
+            return True
 
         try:
             print("Running candidate region extraction...")
@@ -258,7 +248,11 @@ class Deep_eccScanWorkflow:
             "-b", self.args.input_bam,
             "-t", str(self.args.threads),
             "-q", str(self.args.mapq),
+            "-S", str(self.args.split), 
+            "-D", str(self.args.discordant), 
             "-o", self.images_dir]
+            if self.args.keep_png:
+                cmd.append("--keep-png")
             
             self._update_memory_usage()
             
@@ -286,6 +280,7 @@ class Deep_eccScanWorkflow:
                 input_file=self.img_list_file,
                 output_file=self.prediction_file,
                 str_device=self.args.device,
+                images_file=self.images_h5,
                 batch_size=self.args.batch_size,
                 threshold=self.args.threshold,
                 num_threads=self.args.threads,
@@ -318,9 +313,7 @@ class Deep_eccScanWorkflow:
                         no_coverage=self.args.no_coverage,
                         cutoff_split=self.args.split, 
                         cutoff_DRP=self.args.discordant, 
-                        mean_coverage=self.args.mean_coverage,
-                        strict=self.args.strict, 
-                        sensitive=self.args.sensitive
+                        mean_coverage=self.args.mean_coverage
                        )
             
             self._update_memory_usage()
@@ -367,13 +360,18 @@ class Deep_eccScanWorkflow:
         
         print(f"{'='*80}")
         
-        #Remove temporary files
-        #shutil.rmtree(self.images_dir)
-        #os.remove(self.bed_file)
-        '''
+        #Remove temporary files (keep images dir with PNGs when --keep-png is set)
+        if self.args.keep_png:
+            # Keep PNG files for manual inspection; only drop the intermediate h5
+            if os.path.exists(self.images_h5):
+                os.remove(self.images_h5)
+        else:
+            shutil.rmtree(self.images_dir)
+        os.remove(self.bed_file)
+        
         if self.args.no_coverage == False:
             os.remove(self.ann_file)
-        '''
+        
         return True
 
 
@@ -410,11 +408,11 @@ def main():
                        help='Number of required split reads to output a eccDNA. Default: 1')
     parser.add_argument('-D', '--discordant', type=int, default=0,
                        help='Number of required discordant reads to output a eccDNA. Default: 0')
-    parser.add_argument('-q', '--mapq', type=int, default=20,
+    parser.add_argument('-q', '--mapq', type=int, default=0,
                        help='Minimum mapping quality threshold')
     parser.add_argument('-L', '--maxLength', type=int, default=500000,
                        help='Maximum eccDNA length in base pairs')
-    parser.add_argument("-M", "--Merged_threshold", type=int, default=10,
+    parser.add_argument("-M", "--Merged_threshold", type=int, default=50,
                        help="Merge threshold for positions (bp)")
     parser.add_argument('-c', '--threshold', type=float, default=0.5,
                        help='Confidence threshold for predictions')
@@ -424,17 +422,11 @@ def main():
                        help='Number of parallel threads')
     parser.add_argument('-b', '--batch_size', type=int, default=32,
                        help='Batch size for model inference')
-    parser.add_argument('-w', '--num_workers', type=int, default=2,
+    parser.add_argument('-w', '--num_workers', type=int, default=4,
                        help='Number of data loader workers')
-    parser.add_argument('--strict', default=False, action='store_true',
-                       help='Enable strict mode. Default: False')
-    parser.add_argument('--sensitive', default=False, action='store_true',
-                       help='Enable sensitive mode. Default: False')
+    parser.add_argument('--keep-png', default=False, action='store_true',
+                       help='Also write one PNG per eccDNA region for manual inspection. Default: False')
     args = parser.parse_args()
-    if args.strict:
-        args.mapq = 60
-    if args.sensitive:
-        args.mapq = 0
     # Handle version argument
     if args.version:
         show_version()
