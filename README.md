@@ -28,6 +28,8 @@ Deep-eccScan is a four‑step pipeline that identifies eccDNA from sorted and in
 - [pysam](https://pypi.org/project/pysam/)
 - [numpy](https://numpy.org/)
 - [pandas](https://pandas.pydata.org/)
+- [h5py](https://pypi.org/project/h5py/) 
+- [natsort](https://pypi.org/project/natsort/), [tqdm](https://pypi.org/project/tqdm/), [Pillow](https://pypi.org/project/Pillow/), [psutil](https://pypi.org/project/psutil/)
 
 ### Installation (Conda)
 
@@ -119,17 +121,17 @@ singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-q`, `--mapq` | 20 | Minimum mapping quality |
+| `-q`, `--mapq` | 0 | Minimum mapping quality |
 | `-L`, `--maxLength` | 500000 | Maximum eccDNA length (bp) |
-| `-M`, `--Merged_threshold` | 10 | Merge distance for candidate positions (bp) |
+| `-M`, `--Merged_threshold` | 50 | Merge distance for candidate positions (bp) |
 | `-c`, `--threshold` | 0.5 | Confidence threshold for prediction (0‑1) |
 | `-S`, `--split` | 1 | Minimum split reads required to report an eccDNA |
 | `-D`, `--discordant` | 0 | Minimum discordant read pairs required |
 | `-N`, `--mean_coverage` | 2 | Minimum mean coverage across the circle |
 | `-n`, `--no_coverage` | False | Skip coverage computation (faster but less filtering) |
 | `-k`, `--keepMT` | False | Keep mitochondrial eccDNA candidates |
-| `--strict` | False | Enforce strict filtering (MAPQ ≥ 60) |
-| `--sensitive` | False | Sensitive mode (MAPQ = 0, more candidates) |
+
+
 
 ### Computation & performance
 
@@ -138,7 +140,8 @@ singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
 | `-t`, `--threads` | 8 | Number of CPU threads |
 | `-d`, `--device` | auto | Compute device: `auto`, `cpu`, or `gpu` |
 | `-b`, `--batch_size` | 32 | Batch size for model inference |
-| `-w`, `--num_workers` | 2 | Data loader workers |
+| `-w`, `--num_workers` | 4 | Data loader workers |
+| `--keep-png` | False | Also write one PNG per candidate for manual inspection (and keep the `images/` directory after the run) |
 
 ### Other
 
@@ -152,10 +155,12 @@ singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
 |------|-------------|
 | `{prefix}_eccDNA_candidates_final.bed` | All candidate regions before filtering |
 | `{prefix}_eccDNA_candidates_final_annotation.tsv` | Detailed annotation of candidates (split/discordant counts, coverage) |
-| `images/` | PNG images of candidate regions |
-| `images/image_metadata.txt` | Map of image file names to genomic intervals |
+| `images/images.h5` | All candidate images in one chunked, gzip‑compressed HDF5 file (consumed by Step 3) |
+| `images/image_metadata.txt` | Per‑candidate metadata aligned 1:1 with the rows of `images.h5` |
 | `{prefix}_predictions.tsv` | Model predictions for every candidate |
 | `{prefix}_predictions_positive.bed` | **Final high‑confidence eccDNA calls** |
+
+With `--keep-png`, each candidate is additionally written as `images/<id>.png` and the `images/` directory is preserved after the run (otherwise it is removed as temporary data).
 
 ### Final BED file columns (`{prefix}_predictions_positive.bed`)
 
@@ -175,7 +180,7 @@ singularity exec --bind /your/data:/data Deep-eccScan.sif Deep-eccScan \
 ## Example Workflows
 
 
-### Basic run with GPU and strict filtering
+### Basic run with GPU and strict mapping-quality filtering
 ```bash
 Deep-eccScan \
     -i /data/sample.bam \
@@ -184,20 +189,25 @@ Deep-eccScan \
     -p sample1 \
     -t 16 \
     -d gpu \
-    --strict \
+    -q 60 \
     -c 0.7 \
     -S 2 -D 1 -N 3
 ```
-### Quick run with sensitive model
+### Quick sensitive run (accept all mapping qualities, skip coverage)
 ```bash
 Deep-eccScan \
     -i sample.bam \
     -m model.pth \
-    -o ./quick \
-    -p test \
-    --sensitive \
+    -o ./output/sample1 \
+    -p sample1\
+    -q 0 \
     --no_coverage \
-    -t 4
+    -t 16
+```
+### Inspect candidate images manually
+```bash
+Deep-eccScan -i sample.bam -m model.pth -o ./check -p test --keep-png
+# PNGs remain under ./check/images/ after the run
 ```
 ---
 
@@ -210,8 +220,11 @@ samtools sort -o sample.sorted.bam sample.bam
 samtools index sample.sorted.bam
 ```
 
-**Q: How do I choose between `--strict` and `--sensitive`?**  
-A: `--strict` (MAPQ ≥ 60) reduces false positives but may miss some eccDNAs. Use it for well-mapped genomes. `--sensitive` (MAPQ = 0) captures more candidates at the cost of higher false-positive rate — ideal for difficult-to-map regions.
+**Q: How do I trade sensitivity against false positives?**  
+A: Set the mapping-quality floor with `-q/--mapq`: `-q 60` reduces false positives but may miss some eccDNAs (use it for well-mapped genomes); `-q 0` captures more candidates at the cost of higher false-positive rate — ideal for difficult-to-map regions. The former `--strict`/`--sensitive` flags mapped to exactly these values and have been removed.
+
+**Q: Where did the per-candidate PNG files go?**  
+A: Images are now stored in a single compressed file, `images/images.h5` (HDF5), which is much faster to write and read at scale. Add `--keep-png` if you want individual PNGs for manual inspection.
 
 **Q: Can I use Deep-eccScan without a GPU?**  
 A: Yes. Set `-d cpu` (or omit `--device` since `auto` falls back to CPU). GPU acceleration significantly speeds up the CNN‑Transformer inference step.
