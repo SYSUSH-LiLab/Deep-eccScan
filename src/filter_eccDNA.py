@@ -24,28 +24,7 @@ def to_dict2(two_list_table, key_cols=1, value_cols=2):
         value = [line.strip('\n').split('\t')[value_cols] for line in f if line.strip() and not line.startswith('#')]
     return dict(zip(key, value))
 
-def is_relative_difference_small(num1, num2, max_percent=0.5):
-    """
-    Check if the relative difference between two numbers is less than a threshold (percentage)
-    
-    Parameters:
-    num1, num2: The two numbers to compare
-    max_percent: Maximum allowed percentage difference
-    
-    Returns:
-    True if relative difference <= max_percent, otherwise False
-    """
-    if num1 == 0 and num2 == 0:
-        return True
-    
-    avg = (abs(num1) + abs(num2)) / 2
-    if avg == 0:
-        return True
-    
-    relative_diff = abs(num1 - num2) / avg
-    return relative_diff <= max_percent
-    
-def filter_func(input_file, output_file, threshold=0.5, no_coverage=False, cutoff_split=1, cutoff_DRP=0, mean_coverage=2, strict=False, sensitive=False):
+def filter_func(input_file, output_file, threshold=0.5, no_coverage=False, cutoff_split=1, cutoff_DRP=0, mean_coverage=2):
     """
     Filter prediction results based on probability threshold and support criteria.
     
@@ -121,32 +100,11 @@ def filter_func(input_file, output_file, threshold=0.5, no_coverage=False, cutof
                 # Get coverage from annotations (default to 0 if not found)
                 coverage = float(ann_dict.get(eccdna_id, 0))
                 # Apply filtering criteria
-                if strict==True:
-                    if (is_relative_difference_small(left_DRP, right_DRP, 0.5) and is_relative_difference_small(left_SR, right_SR, 0.5) and probability > threshold and  coverage > cutoff_coverage and  (left_SR + right_SR)/2 > cutoff_split and (left_DRP + right_DRP)/2 > cutoff_DRP):
-                        f_out.write(f"{chrom}\t{start}\t{end}\t{length}\t{coverage:.2f}\t"
-                               f"{left_DRP}\t{right_DRP}\t{left_SR}\t{right_SR}\t"
-                               f"{probability:.4f}\n")
-                        positive_count += 1
-                    
-                elif sensitive==True:
-                    if (probability > threshold and  coverage > cutoff_coverage and  (left_SR + right_SR) > cutoff_split and left_DRP > cutoff_DRP and right_DRP > cutoff_DRP):
-                        f_out.write(f"{chrom}\t{start}\t{end}\t{length}\t{coverage:.2f}\t"
-                               f"{left_DRP}\t{right_DRP}\t{left_SR}\t{right_SR}\t"
-                               f"{probability:.4f}\n")
-                        positive_count += 1
-                
-                    # Secondary filter: high-confidence samples
-                    elif (probability > 0.95 and left_SR > cutoff_split and right_SR > cutoff_split and coverage > cutoff_coverage):
-                        f_out.write(f"{chrom}\t{start}\t{end}\t{length}\t{coverage:.2f}\t"
-                               f"{left_DRP}\t{right_DRP}\t{left_SR}\t{right_SR}\t"
-                               f"{probability:.4f}\n")
-                        positive_count += 1
-                else:
-                    if (probability > threshold and  coverage > cutoff_coverage and  (left_SR + right_SR)/2 > cutoff_split and (left_DRP + right_DRP)/2 > cutoff_DRP):
-                        f_out.write(f"{chrom}\t{start}\t{end}\t{length}\t{coverage:.2f}\t"
-                               f"{left_DRP}\t{right_DRP}\t{left_SR}\t{right_SR}\t"
-                               f"{probability:.4f}\n")
-                        positive_count += 1
+                if (probability > threshold and coverage >= cutoff_coverage and  (left_SR + right_SR)/2 >= cutoff_split and (left_DRP + right_DRP)/2 >= cutoff_DRP):
+                    f_out.write(f"{chrom}\t{start}\t{end}\t{length}\t{coverage:.2f}\t"
+                           f"{left_DRP}\t{right_DRP}\t{left_SR}\t{right_SR}\t"
+                           f"{probability:.4f}\n")
+                    positive_count += 1
                     
             except ValueError as e:
                 print(f"Warning: Line {line_num} parsing error - {e}")
@@ -213,15 +171,11 @@ def main():
                        help='Number of required mean coverage to output a eccDNA. Default: 2')
     parser.add_argument('-n', '--no_coverage', default=False, action='store_true',
                        help="Don't compute coverage statistics. Default: False")
-    parser.add_argument('--strict', default=False, action='store_true',
-                       help='Enable strict mode. Default: False')
-    parser.add_argument('--sensitive', default=False, action='store_true',
-                       help='Enable sensitive mode. Default: False')
     args = parser.parse_args()
 
     # Run Function
     try:
-        filter_func(args.input_file, args.output_file, args.threshold, args.no_coverage, args.split, args.discordant, args.mean_coverage, args.strict, args.sensitive)
+        filter_func(args.input_file, args.output_file, args.threshold, args.no_coverage, args.split, args.discordant, args.mean_coverage)
     except FileNotFoundError:
         print(f"Error: Input file not found - {args.input_file}")
         exit(1)

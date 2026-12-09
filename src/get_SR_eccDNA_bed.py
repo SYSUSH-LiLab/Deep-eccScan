@@ -111,7 +111,7 @@ def analyze_cigar_complementarity(primary_cigar, primary_strand, sa_cigar, sa_st
         {
             'condition': lambda: (not same_strand and 
                                  len(primary_ops) >= 2 and len(sa_ops) >= 2 and
-                                 primary_ops[0][1] in ['H','s'] and primary_ops[-1][1] == 'M' and
+                                 primary_ops[0][1] in ['H','S'] and primary_ops[-1][1] == 'M' and
                                  sa_ops[0][1] == 'S' and sa_ops[-1][1] == 'M'),
             'pattern': "S...M ↔ S...M (opposite strand)",
             'length': int(sa_ops[-1][0]),
@@ -262,61 +262,81 @@ def process_chromosome_chunk(chromosome, bam_file, min_mapq, max_mismatch, max_s
         # Process reads with multiple alignments (XA tag)
         elif read.has_tag("XA"):
             sa_tag = read.get_tag("SA")
-            fields = sa_tag.rstrip(';').split(',')
-            sa_chr = fields[0]
-            sa_pos = int(fields[1])
-            sa_strand = fields[2]
-            sa_cigar = fields[3]
-            
-            # Process XA (alternative alignment) tag
+            sa_alignments = sa_tag.rstrip(';').split(';')
+
+            # Parse all XA (alternative alignment) entries: "chr,pos,cigar,NM;..."
             xa_tag = read.get_tag("XA")
-            xa_chr = xa_tag.split(',')[0]
-            xa_pos_str = xa_tag.split(',')[1]
-            xa_cigar = xa_tag.split(',')[2]
-            xa_strand = '+' if xa_pos_str.startswith('+') else '-'
-            xa_pos = int(xa_pos_str[1:])
-            # Check complementarity between SA and primary alignment
-            if sa_chr == read.reference_name:
-                pattern, sa_match, primary_match, mismatch = analyze_cigar_complementarity(
-                    primary_cigar, primary_strand, sa_cigar, sa_strand, max_mismatch
-                )
-                if pattern != "No_complementary_pattern":
-                    if primary_strand == sa_strand and abs(read.reference_start - (sa_pos - 1)) < max_size:
-                        if read.reference_start < (sa_pos - 1):
-                            ecc_id = f"{read.reference_name}_{read.reference_start}_{sa_pos + sa_match - 1}"
-                            if ecc_id in eccDNA_dict:
-                                eccDNA_dict[ecc_id][3] += 1
+            xa_alignments = []
+            for entry in xa_tag.rstrip(';').split(';'):
+                if not entry:
+                    continue
+                xa_fields = entry.split(',')
+                if len(xa_fields) < 4:
+                    continue
+                xa_alignments.append(xa_fields)
+
+            for alignment in sa_alignments:
+                fields = alignment.split(',')
+                if len(fields) < 4:
+                    continue
+                sa_chr = fields[0]
+                sa_pos = int(fields[1])
+                sa_strand = fields[2]
+                sa_cigar = fields[3]
+
+                # Check complementarity between SA and primary alignment
+                if sa_chr == read.reference_name:
+                    pattern, sa_match, primary_match, mismatch = analyze_cigar_complementarity(
+                        primary_cigar, primary_strand, sa_cigar, sa_strand, max_mismatch
+                    )
+                    if pattern != "No_complementary_pattern":
+                        if primary_strand == sa_strand and abs(read.reference_start - (sa_pos - 1)) < max_size:
+                            if read.reference_start < (sa_pos - 1):
+                                ecc_id = f"{read.reference_name}_{read.reference_start}_{sa_pos + sa_match - 1}"
+                                if ecc_id in eccDNA_dict:
+                                    eccDNA_dict[ecc_id][3] += 1
+                                else:
+                                    eccDNA_dict[ecc_id] = [read.reference_name, read.reference_start,
+                                                           sa_pos + sa_match - 1, 1]
                             else:
-                                eccDNA_dict[ecc_id] = [read.reference_name, read.reference_start, 
-                                                       sa_pos + sa_match - 1, 1]
-                        else:
-                            ecc_id = f"{read.reference_name}_{sa_pos - 1}_{read.reference_end}"
-                            if ecc_id in eccDNA_dict:
-                                eccDNA_dict[ecc_id][3] += 1
-                            else:
-                                eccDNA_dict[ecc_id] = [read.reference_name, sa_pos - 1, 
-                                                       read.reference_end, 1]
-            # Check complementarity between SA and XA alignments
-            if xa_chr == sa_chr:
-                pattern, xa_match, sa_match, mismatch = analyze_cigar_complementarity(
-                    sa_cigar, sa_strand, xa_cigar, xa_strand, max_mismatch
-                )
-                if pattern != "No_complementary_pattern":
-                    if sa_strand == xa_strand and abs((sa_pos - 1) - (xa_pos - 1)) < max_size:
-                        if (sa_pos - 1) < (xa_pos - 1):
-                            ecc_id = f"{sa_chr}_{sa_pos - 1}_{xa_pos + xa_match - 1}"
-                            if ecc_id in eccDNA_dict:
-                                eccDNA_dict[ecc_id][3] += 1
-                            else:
-                                eccDNA_dict[ecc_id] = [sa_chr, sa_pos - 1, 
-                                                       xa_pos + xa_match - 1, 1]
-                        else:
-                            ecc_id = f"{sa_chr}_{xa_pos - 1}_{sa_pos + sa_match - 1}"
-                            if ecc_id in eccDNA_dict:
-                                eccDNA_dict[ecc_id][3] += 1
-                            else:
-                                eccDNA_dict[ecc_id] = [sa_chr, xa_pos - 1, 
-                                                       sa_pos + sa_match - 1, 1]
+                                ecc_id = f"{read.reference_name}_{sa_pos - 1}_{read.reference_end}"
+                                if ecc_id in eccDNA_dict:
+                                    eccDNA_dict[ecc_id][3] += 1
+                                else:
+                                    eccDNA_dict[ecc_id] = [read.reference_name, sa_pos - 1,
+                                                           read.reference_end, 1]
+
+                # Check complementarity between SA and XA alignments
+                for xa_fields in xa_alignments:
+                    xa_chr = xa_fields[0]
+                    xa_pos_str = xa_fields[1]
+                    xa_cigar = xa_fields[2]
+                    xa_strand = '-' if xa_pos_str.startswith('-') else '+'
+                    try:
+                        xa_pos = int(xa_pos_str.lstrip('+-'))
+                    except ValueError:
+                        continue
+
+                    if xa_chr == sa_chr:
+                        pattern, xa_match, sa_match, mismatch = analyze_cigar_complementarity(
+                            sa_cigar, sa_strand, xa_cigar, xa_strand, max_mismatch
+                        )
+                        if pattern != "No_complementary_pattern":
+                            if sa_strand == xa_strand and abs((sa_pos - 1) - (xa_pos - 1)) < max_size:
+                                if (sa_pos - 1) < (xa_pos - 1):
+                                    ecc_id = f"{sa_chr}_{sa_pos - 1}_{xa_pos + xa_match - 1}"
+                                    if ecc_id in eccDNA_dict:
+                                        eccDNA_dict[ecc_id][3] += 1
+                                    else:
+                                        eccDNA_dict[ecc_id] = [sa_chr, sa_pos - 1,
+                                                               xa_pos + xa_match - 1, 1]
+                                else:
+                                    ecc_id = f"{sa_chr}_{xa_pos - 1}_{sa_pos + sa_match - 1}"
+                                    if ecc_id in eccDNA_dict:
+                                        eccDNA_dict[ecc_id][3] += 1
+                                    else:
+                                        eccDNA_dict[ecc_id] = [sa_chr, xa_pos - 1,
+                                                               sa_pos + sa_match - 1, 1]
     bam.close()
     return eccDNA_dict
 
@@ -497,7 +517,7 @@ def get_coverage_dict(bam_file, bed_file, output_file, threads=8):
     
     # Construct the command
     cmd = [
-        "megadepth",
+        f"{script_dir}/megadepth",
         bam_file,
         "--op", "mean", "--annotation", bed_file,
         "--threads", str(threads)
@@ -700,7 +720,7 @@ def main():
                         help="Output directory", required=True)
     parser.add_argument("-p", "--Prefix", action="store", dest="Prefix",
                         help="Output prefix", required=True)
-    parser.add_argument("-M", "--Merged_threshold", type=int, default=10,
+    parser.add_argument("-M", "--Merged_threshold", type=int, default=50,
                         help="Merge threshold for positions (bp)")
     parser.add_argument("-L", "--maxlength", type=int, dest="maxLength",
                         help="Maximum eccDNA length. Default: 500000", default=500000)

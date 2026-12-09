@@ -1,27 +1,19 @@
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
-from torchvision import transforms
-from PIL import Image
 from tqdm import tqdm
 import pandas as pd
 import numpy as np
+import h5py
 import argparse
-import sys,os,re,time,psutil
+import sys,os,time
 import multiprocessing
 import warnings
 from typing import List, Tuple, Optional
 
-def get_peak_memory():
-    """
-    Get peak memory usage of the current process in MB.
-    
-    Returns:
-        float: Peak memory usage in megabytes
-    """
-    process = psutil.Process(os.getpid())
-    return process.memory_info().rss / 1024 / 1024  # Convert to MB
-    
+from utils import get_peak_memory
+
+
 # Model
 class TransformerBlock(nn.Module):
     def __init__(self, embed_dim, num_heads, ff_dim, dropout=0.1):
@@ -109,12 +101,39 @@ class CNNWithTransformer(nn.Module):
 
 # Custom dataset for image loading
 class ImageDataset(Dataset):
-    def __init__(self, file_path: str, transform=None):
+    """
+    Returns h5-chunk-aligned batches instead of single images.
+
+    The HDF5 file is stored chunked + gzip-compressed (one chunk = the h5
+    write-side batch_size, e.g. 256 images). A single ``ds[idx]`` read must
+    decompress the whole chunk, and the default 1 MB HDF5 chunk cache cannot
+    hold it, so per-image random reads re-decompress repeatedly (measured
+    ~50 img/s vs ~9000 img/s for chunk-aligned slices). Each item of this
+    dataset is therefore one whole chunk slice, decompressed exactly once;
+    images stay uint8 and are normalized on the GPU.
+    """
+    def __init__(self, file_path: str, images_file: str):
         self.data = self._load_data(file_path)
-        self.transform = transform
-    
+        self.images_file = images_file
+        if not os.path.exists(images_file):
+            raise FileNotFoundError(f"Image array file not found: {images_file}")
+        # Validate length and learn the h5 chunk size once; do not keep a
+        # persistent handle (each DataLoader worker opens its own lazily).
+        with h5py.File(images_file, 'r') as h5:
+            ds = h5['images']
+            n_images = ds.shape[0]
+            chunk = ds.id.get_create_plist().get_chunk()
+        self.chunk_size = int(chunk[0]) if chunk else 256
+        self.n_images = n_images
+        if len(self.data) != n_images:
+            raise ValueError(
+                f"Metadata ({len(self.data)} rows) and image array "
+                f"({n_images} images) length mismatch"
+            )
+        self._h5 = None  # per-process lazy handle
+
     def _load_data(self, file_path: str) -> List[dict]:
-        """Load data from tab-separated file"""
+        """Load per-region metadata from a tab-separated file."""
         data = []
         try:
             with open(file_path, 'r') as f:
@@ -122,54 +141,52 @@ class ImageDataset(Dataset):
                     line = line.strip()
                     if not line:  # Skip empty lines
                         continue
-                    
+
                     sample_info = line.split("\t")
-                    if len(sample_info) >= 6:
+                    if len(sample_info) >= 5:
                         data.append({
                             'sample': sample_info[0],
                             'left_DRP': sample_info[1],
                             'right_DRP': sample_info[2],
                             'left_SR': sample_info[3],
                             'right_SR': sample_info[4],
-                            'path': sample_info[5]
                         })
                     else:
                         warnings.warn(f"Line {line_num} has insufficient fields: {line}")
         except Exception as e:
             raise IOError(f"Failed to load data file {file_path}: {e}")
-        
+
         if not data:
             raise ValueError(f"No valid data found in {file_path}")
-            
+
         return data
-    
+
+    def _get_ds(self):
+        if self._h5 is None:
+            # Large chunk cache as a safety net for strided reads
+            self._h5 = h5py.File(self.images_file, 'r',
+                                 rdcc_nbytes=64 * 1024 * 1024,
+                                 rdcc_nslots=9973)
+        return self._h5['images']
+
     def __len__(self) -> int:
-        return len(self.data)
-    
+        # Number of chunk-aligned batches
+        return (self.n_images + self.chunk_size - 1) // self.chunk_size
+
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, List]:
-        """Get a single sample by index"""
-        item = self.data[idx]
-        
-        # Load image
-        try:
-            image = Image.open(item['path']).convert('RGB')
-        except Exception as e:
-            warnings.warn(f"Cannot load image {item['path']}: {e}")
-            # Return black image as fallback
-            image = Image.new('RGB', (256, 256), color='black')
-        
-        # Apply transformations
-        if self.transform:
-            image = self.transform(image)
-        
-        # Return image and metadata
-        return image, [
-            item['sample'],
-            item['left_DRP'],
-            item['right_DRP'],
-            item['left_SR'],
-            item['right_SR']
-        ]
+        """Get one h5-chunk-sized batch: uint8 images + column-oriented metadata."""
+        start = idx * self.chunk_size
+        end = min(start + self.chunk_size, self.n_images)
+        arr = self._get_ds()[start:end]  # (k, H, W, 3) uint8, decompresses 1 chunk
+
+        # Keep uint8; normalization happens on the GPU. (k, H, W, 3) -> (k, 3, H, W)
+        images = torch.from_numpy(arr).permute(0, 3, 1, 2)
+
+        # Metadata as 5 columns so it can be extended batch-wise
+        rows = self.data[start:end]
+        keys = ('sample', 'left_DRP', 'right_DRP', 'left_SR', 'right_SR')
+        meta_cols = [[row[k] for row in rows] for k in keys]
+        return images, meta_cols
 
 
 def load_model(model_path: str, device: torch.device) -> nn.Module:
@@ -218,24 +235,26 @@ def load_model(model_path: str, device: torch.device) -> nn.Module:
         raise
 
 
-def predict(model: nn.Module, 
-            dataloader: DataLoader, 
-            device: torch.device, 
-            threshold: float = 0.5) -> Tuple[List, ...]:
+def predict(model: nn.Module,
+            dataloader: DataLoader,
+            device: torch.device,
+            threshold: float = 0.5,
+            batch_size: int = 32) -> Tuple[List, ...]:
     """
     Run inference using the model
-    
+
     Args:
         model: Trained model
-        dataloader: DataLoader with input data
+        dataloader: DataLoader yielding chunk-aligned uint8 batches
         device: Computation device
         threshold: Classification threshold
-    
+        batch_size: Model sub-batch size within each chunk
+
     Returns:
         Tuple containing predictions and metadata
     """
     model.eval()
-    
+
     # Initialize lists to store results
     all_predictions = []
     all_probabilities = []
@@ -244,37 +263,34 @@ def predict(model: nn.Module,
     all_right_DRP = []
     all_left_SR = []
     all_right_SR = []
-    
+
     with torch.no_grad():
-        progress_bar = tqdm(dataloader, desc="Predicting", unit="batch")
-        
-        for images, batch_info in progress_bar:
-            images = images.to(device)
-            
-            # Forward pass
-            outputs = model(images)
-            probabilities = outputs.cpu().numpy().flatten()
-            
+        progress_bar = tqdm(dataloader, desc="Predicting", unit="chunk")
+
+        for images, meta_cols in progress_bar:
+            # uint8 -> GPU -> float in [0, 1]: cheaper H2D transfer, normalization on GPU
+            images = images.to(device, non_blocking=True).float().div_(255.0)
+
+            # Feed the model in sub-batches; one h5 chunk may be larger than batch_size
+            probs = []
+            for s in range(0, images.shape[0], batch_size):
+                outputs = model(images[s:s + batch_size])
+                probs.append(outputs.cpu().numpy().flatten())
+            probabilities = np.concatenate(probs)
+
             # Apply threshold for binary classification
             predictions = (probabilities > threshold).astype(int)
-            
-            # Extract metadata from batch
-            samples = batch_info[0]
-            left_DRP = batch_info[1]
-            right_DRP = batch_info[2]
-            left_SR = batch_info[3]
-            right_SR = batch_info[4]
-            
-            # Collect results
+
+            # Collect results (metadata arrives as 5 columns)
             all_predictions.extend(predictions.tolist())
             all_probabilities.extend(probabilities.tolist())
-            all_samples.extend(samples)
-            all_left_DRP.extend(left_DRP)
-            all_right_DRP.extend(right_DRP)
-            all_left_SR.extend(left_SR)
-            all_right_SR.extend(right_SR)
-    
-    return (all_samples, all_left_DRP, all_right_DRP, 
+            all_samples.extend(meta_cols[0])
+            all_left_DRP.extend(meta_cols[1])
+            all_right_DRP.extend(meta_cols[2])
+            all_left_SR.extend(meta_cols[3])
+            all_right_SR.extend(meta_cols[4])
+
+    return (all_samples, all_left_DRP, all_right_DRP,
             all_left_SR, all_right_SR, all_probabilities, all_predictions)
 
 
@@ -309,6 +325,7 @@ def setup_device(use_gpu: bool = False, num_threads: Optional[int] = None) -> to
     return device
 
 def run_predict(model_path: str, input_file: str, output_file: str, str_device: str,
+                images_file: Optional[str] = None,
                 batch_size: int = 32, threshold: float = 0.5,
                 num_threads: Optional[int] = None,
                 num_workers: int = 2) -> Tuple[str, pd.DataFrame]:
@@ -384,26 +401,28 @@ def run_predict(model_path: str, input_file: str, output_file: str, str_device: 
         
         # Step 3: Prepare input data
         print(f"\n[Step 3] Preparing data from: {input_file}")
-        transform = transforms.Compose([
-            transforms.Resize((256, 256)),  # Match training size
-            transforms.ToTensor()
-        ])
+        if images_file is None:
+            images_file = os.path.join(os.path.dirname(os.path.abspath(input_file)), "images.h5")
         
-        dataset = ImageDataset(input_file, transform=transform)
+        dataset = ImageDataset(input_file, images_file)
         print(f"✓ Loaded {len(dataset)} samples")
         
-        # Create data loader
-        dataloader = DataLoader(
-            dataset,
-            batch_size=batch_size,
+        # Create data loader: batch_size=None passes chunk-aligned batches
+        # through untouched (each item is already one h5 chunk)
+        loader_kwargs = dict(
+            batch_size=None,
             shuffle=False,
             num_workers=num_workers,
             pin_memory=use_gpu  # Faster data transfer to GPU
         )
-        
+        if num_workers > 0:
+            loader_kwargs['prefetch_factor'] = 4
+            loader_kwargs['persistent_workers'] = True
+        dataloader = DataLoader(dataset, **loader_kwargs)
+
         # Step 4: Run predictions
         print(f"\n[Step 4] Running predictions...")
-        results = predict(model, dataloader, device, threshold)
+        results = predict(model, dataloader, device, threshold, batch_size=batch_size)
         
         # Step 5: Create and save results dataframe
         print(f"\n[Step 5] Saving results...")
@@ -467,7 +486,9 @@ def main() -> int:
                        help='Path to trained model (.pth file)')
     # Optional arguments
     parser.add_argument('-i', '--input_file', type=str, default='dataset1_50X.tsv',
-                       help='Input data file path (TSV format)')
+                       help='Input metadata file path (TSV format)')
+    parser.add_argument('--images_file', type=str, default=None,
+                       help='Path to the stacked image .h5 file (default: images.h5 next to input_file)')
     parser.add_argument('-o', '--output_file', type=str, default='predictions.tsv',
                        help='Output file path for predictions')
     parser.add_argument('-b', '--batch_size', type=int, default=32,
@@ -478,7 +499,7 @@ def main() -> int:
                        help='Computation device selection')
     parser.add_argument('-t', '--num_threads', type=int,
                        help='Number of CPU threads (default: CPU cores)')
-    parser.add_argument('-w', '--num_workers', type=int, default=2,
+    parser.add_argument('-w', '--num_workers', type=int, default=4,
                        help='Number of data loader workers')
     
     args = parser.parse_args()
@@ -490,6 +511,7 @@ def main() -> int:
             input_file=args.input_file,
             output_file=args.output_file,
             str_device=args.device,
+            images_file=args.images_file,
             batch_size=args.batch_size,
             threshold=args.threshold,
             num_threads=args.num_threads,

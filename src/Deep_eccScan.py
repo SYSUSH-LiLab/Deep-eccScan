@@ -17,20 +17,6 @@ __version__ = 'v1.0'
 __author__ = 'Li-Lab'
 __license__ = 'MIT'
 
-def get_peak_memory():
-    """
-    Get peak memory usage of the current process in MB.
-    
-    Returns:
-        float: Peak memory usage in megabytes
-    """
-    try:
-        import psutil
-        process = psutil.Process(os.getpid())
-        return process.memory_info().rss / 1024 / 1024  # Convert to MB
-    except ImportError:
-        print("Warning: psutil not installed, memory tracking disabled")
-        return 0.0
 
 def show_version():
     """Display version information and exit"""
@@ -41,8 +27,37 @@ def show_version():
 
 # Add current directory to Python path for module imports
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from utils import get_peak_memory
 
-#from predict import TransformerBlock, CNNWithTransformer, run_predict
+# Import core functions from each step
+# Step 1: Candidate region extraction
+try:
+    from get_SR_eccDNA_bed import run_get_SR_eccDNA_bed
+except ImportError:
+    print("Error: Failed to import functions from get_SR_eccDNA_bed.py")
+    sys.exit(1)
+
+# Step 2: BED to image conversion
+try:
+    from bed2image import trans2img
+except ImportError:
+    print("Error: Failed to import functions from bed2image.py")
+    sys.exit(1)
+
+# Step 3: Deep learning prediction
+try:
+    from predict import TransformerBlock, CNNWithTransformer, run_predict
+except ImportError:
+    print("Warning: Failed to import functions from predict.py")
+    sys.exit(1)
+
+# Step 4: Result filtering
+try:
+    from filter_eccDNA import filter_func
+except ImportError:
+    print("Error: Failed to import functions from filter_eccDNA.py")
+    sys.exit(1)
+
 
 class Deep_eccScanWorkflow:
     """Main workflow class for Deep-eccScan pipeline"""
@@ -62,6 +77,7 @@ class Deep_eccScanWorkflow:
         self.ann_file = os.path.join(args.output_dir, f"{args.prefix}_eccDNA_candidates_final_annotation.tsv")
         self.images_dir = os.path.join(args.output_dir, "images")
         self.img_list_file = os.path.join(self.images_dir, "image_metadata.txt")
+        self.images_h5 = os.path.join(self.images_dir, "images.h5")
         self.prediction_file = os.path.join(args.output_dir, f"{args.prefix}_predictions.tsv")
         self.final_output = os.path.join(args.output_dir, f"{args.prefix}_predictions_positive.bed")
         
@@ -124,7 +140,9 @@ class Deep_eccScanWorkflow:
                 elapsed_time = time.time() - start
                 print(f"Total running time: {elapsed_time:.2f} seconds ({elapsed_time/60:.2f} minutes)")
                 self._update_memory_usage()
-        
+
+                if returncode != 0:
+                    raise subprocess.CalledProcessError(returncode, cmd, output=output)
                 return True
             
             else:
@@ -155,20 +173,13 @@ class Deep_eccScanWorkflow:
         
     def step1_get_eccdna(self):
         """Step 1: Extract eccDNA candidate regions from BAM file"""
-        # Import function
-        try:
-            from get_SR_eccDNA_bed import run_get_SR_eccDNA_bed
-        except ImportError:
-            print("Error: Failed to import functions from get_SR_eccDNA_bed.py")
-            sys.exit(1)
-        
         print(f"\nStep 1: Extracting eccDNA Candidate Regions")
         print(f"{'-'*60}")
 
         # Check if BED file already exists (skip if present)
         if os.path.exists(self.bed_file):
             print(f"Using existing BED file: {self.bed_file}")
-            #return True
+            return True
 
         try:
             print("Running candidate region extraction...")
@@ -200,13 +211,6 @@ class Deep_eccScanWorkflow:
     
     def step2_bed_to_image(self):
         """Step 2: Convert BED regions to image representations"""
-        # Import function
-        try:
-            from bed2image import trans2img
-        except ImportError:
-            print("Error: Failed to import functions from bed2image.py")
-            sys.exit(1)
-            
         print(f"\nStep 2: Converting BED to Images")
         print(f"{'-'*60}")
         
@@ -244,7 +248,11 @@ class Deep_eccScanWorkflow:
             "-b", self.args.input_bam,
             "-t", str(self.args.threads),
             "-q", str(self.args.mapq),
+            "-S", str(self.args.split), 
+            "-D", str(self.args.discordant), 
             "-o", self.images_dir]
+            if self.args.keep_png:
+                cmd.append("--keep-png")
             
             self._update_memory_usage()
             
@@ -258,16 +266,6 @@ class Deep_eccScanWorkflow:
     
     def step3_model_predict(self):
         """Step 3: Predict eccDNA using deep learning model"""
-
-        try:
-            from predict import TransformerBlock, CNNWithTransformer, run_predict
-            #让 pickle 在 __main__ 中找到这个类
-            sys.modules['__main__'].TransformerBlock = TransformerBlock
-            sys.modules['__main__'].CNNWithTransformer = CNNWithTransformer
-        except ImportError:
-            print("Warning: Failed to import functions from predict.py")
-            sys.exit(1)
-
         print(f"\nStep 3: Model Prediction")
         print(f"{'-'*60}")
         
@@ -277,12 +275,12 @@ class Deep_eccScanWorkflow:
         
         try:  
             print(f"Running predictions using model: {self.args.model_path}")
-            
             output_file, results_df = run_predict(
                 model_path=self.args.model_path,
                 input_file=self.img_list_file,
                 output_file=self.prediction_file,
                 str_device=self.args.device,
+                images_file=self.images_h5,
                 batch_size=self.args.batch_size,
                 threshold=self.args.threshold,
                 num_threads=self.args.threads,
@@ -300,13 +298,6 @@ class Deep_eccScanWorkflow:
     
     def step4_filter_results(self):
         """Step 4: Filter predictions based on confidence threshold"""
-        
-        try:
-            from filter_eccDNA import filter_func
-        except ImportError:
-            print("Error: Failed to import functions from filter_eccDNA.py")
-            sys.exit(1)
-    
         print(f"\nStep 4: Filtering Results")
         print(f"{'-'*60}")
         
@@ -322,9 +313,7 @@ class Deep_eccScanWorkflow:
                         no_coverage=self.args.no_coverage,
                         cutoff_split=self.args.split, 
                         cutoff_DRP=self.args.discordant, 
-                        mean_coverage=self.args.mean_coverage,
-                        strict=self.args.strict, 
-                        sensitive=self.args.sensitive
+                        mean_coverage=self.args.mean_coverage
                        )
             
             self._update_memory_usage()
@@ -371,12 +360,17 @@ class Deep_eccScanWorkflow:
         
         print(f"{'='*80}")
         
-        #Remove temporary files
-        if self.args.save_temps == False:
+        #Remove temporary files (keep images dir with PNGs when --keep-png is set)
+        if self.args.keep_png:
+            # Keep PNG files for manual inspection; only drop the intermediate h5
+            if os.path.exists(self.images_h5):
+                os.remove(self.images_h5)
+        else:
             shutil.rmtree(self.images_dir)
-            os.remove(self.bed_file)
-            if self.args.no_coverage == False:
-                os.remove(self.ann_file)
+        os.remove(self.bed_file)
+        
+        if self.args.no_coverage == False:
+            os.remove(self.ann_file)
         
         return True
 
@@ -414,11 +408,11 @@ def main():
                        help='Number of required split reads to output a eccDNA. Default: 1')
     parser.add_argument('-D', '--discordant', type=int, default=0,
                        help='Number of required discordant reads to output a eccDNA. Default: 0')
-    parser.add_argument('-q', '--mapq', type=int, default=20,
+    parser.add_argument('-q', '--mapq', type=int, default=0,
                        help='Minimum mapping quality threshold')
     parser.add_argument('-L', '--maxLength', type=int, default=500000,
                        help='Maximum eccDNA length in base pairs')
-    parser.add_argument("-M", "--Merged_threshold", type=int, default=10,
+    parser.add_argument("-M", "--Merged_threshold", type=int, default=50,
                        help="Merge threshold for positions (bp)")
     parser.add_argument('-c', '--threshold', type=float, default=0.5,
                        help='Confidence threshold for predictions')
@@ -428,21 +422,11 @@ def main():
                        help='Number of parallel threads')
     parser.add_argument('-b', '--batch_size', type=int, default=32,
                        help='Batch size for model inference')
-    parser.add_argument('-w', '--num_workers', type=int, default=2,
+    parser.add_argument('-w', '--num_workers', type=int, default=4,
                        help='Number of data loader workers')
-    parser.add_argument('--strict', default=False, action='store_true',
-                       help='Enable strict mode. Default: False')
-    parser.add_argument('--sensitive', default=False, action='store_true',
-                       help='Enable sensitive mode. Default: False')
-    parser.add_argument('--save_temps', default=False, action='store_true',
-                       help='Save temporary files. Default: False')
-    if '--version' in sys.argv:
-        show_version()
+    parser.add_argument('--keep-png', default=False, action='store_true',
+                       help='Also write one PNG per eccDNA region for manual inspection. Default: False')
     args = parser.parse_args()
-    if args.strict:
-        args.mapq = 60
-    if args.sensitive:
-        args.mapq = 0
     # Handle version argument
     if args.version:
         show_version()
